@@ -1,0 +1,644 @@
+// ==UserScript==
+// @name         Coringa Pro (Câmera Virtual)
+// @namespace    https://viayoo.com/eo5vzl
+// @version      3.2
+// @description  Emula câmera com UI, zoom, brilho, turbo e vivência. Substitui a câmera real por um canvas.
+// @author       You
+// @run-at       document-start
+// @match        *://*/*
+// @grant        none
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    if (window._CORINGA_PRO) return;
+    window._CORINGA_PRO = true;
+
+    console.log('[Coringa Pro] Iniciando...');
+
+    // Configurações
+    const W = 720, H = 1280;
+    const FPS = 30;
+    const SLIDESHOW_INTERVAL = 10000;
+
+    // Variáveis globais para o canvas e stream
+    let canvas, ctx, video, stream;
+    let mediaList = [];
+    let currentIndex = 0;
+    let mediaLoaded = false;
+    let zoom = 1.1;
+    let brightness = 1.0;
+    let offsetX = 0, offsetY = 0;
+    let time = 0;
+    let live = true;
+    let movementMultiplier = 1;
+    let vivenciaMode = false;
+    let slideshowMode = false;
+    let slideshowTimer = null;
+    let blinkTimer = null;
+    let isBlinking = false;
+    let blinkAlpha = 0;
+    let currentMediaElement = null;
+    let currentIsVideo = false;
+    let smoothX = 0, smoothY = 0;
+    let streamReady = false; // indica se já temos um stream para fornecer
+
+    // Função para criar UI e elementos
+    function createUI() {
+        if (document.getElementById('ncl-panel')) return;
+
+        const panel = document.createElement('div');
+        panel.id = 'ncl-panel';
+        Object.assign(panel.style, {
+            position: 'fixed',
+            top: '20px',
+            right: '20px',
+            zIndex: '999999999',
+            background: 'rgba(0,0,0,0.85)',
+            padding: '16px',
+            borderRadius: '12px',
+            border: '2px solid #00E5FF',
+            boxShadow: '0 4px 20px rgba(0,0,0,0.8)',
+            color: '#fff',
+            fontFamily: 'sans-serif',
+            fontSize: '14px',
+            minWidth: '220px',
+            maxWidth: '280px',
+            textAlign: 'center',
+            backdropFilter: 'blur(4px)',
+            userSelect: 'none',
+            pointerEvents: 'auto',
+        });
+
+        panel.innerHTML = `
+            <div style="font-weight:bold;color:#00E5FF;margin-bottom:8px;">🃏 CORINGA PRO</div>
+            <button id="ncl-activate" style="background:#e67e22;border:none;color:#fff;padding:8px 16px;border-radius:6px;cursor:pointer;font-weight:bold;margin-bottom:8px;width:100%;">🎥 Ativar Câmera Virtual</button>
+            <label style="display:inline-block;background:#00E5FF;color:#000;padding:8px 16px;border-radius:6px;cursor:pointer;font-weight:bold;margin-bottom:8px;width:100%;">
+                📂 CARREGAR ARQUIVO(S)
+                <input type="file" id="ncl-file" accept="image/*,video/*" multiple style="display:none;">
+            </label>
+            <div id="ncl-status" style="font-size:12px;color:#aaa;word-break:break-all;">Nenhum arquivo carregado</div>
+            <div style="margin-top:8px;display:flex;gap:6px;justify-content:center;">
+                <button id="ncl-live" style="background:#0c5;border:none;color:#000;padding:4px 12px;border-radius:4px;cursor:pointer;font-weight:bold;">● LIVE</button>
+                <button id="ncl-reset" style="background:#555;border:none;color:#fff;padding:4px 12px;border-radius:4px;cursor:pointer;">↺ Reset</button>
+            </div>
+            <div style="margin-top:8px;display:flex;gap:6px;justify-content:center;align-items:center;">
+                <button id="ncl-up" style="background:#333;border:none;color:#fff;padding:4px 10px;border-radius:4px;cursor:pointer;font-size:16px;">↑</button>
+                <button id="ncl-down" style="background:#333;border:none;color:#fff;padding:4px 10px;border-radius:4px;cursor:pointer;font-size:16px;">↓</button>
+                <button id="ncl-left" style="background:#333;border:none;color:#fff;padding:4px 10px;border-radius:4px;cursor:pointer;font-size:16px;">←</button>
+                <button id="ncl-right" style="background:#333;border:none;color:#fff;padding:4px 10px;border-radius:4px;cursor:pointer;font-size:16px;">→</button>
+            </div>
+            <div style="margin-top:8px;display:flex;gap:6px;justify-content:center;align-items:center;flex-wrap:wrap;">
+                <button id="ncl-vivencia" style="background:#333;border:none;color:#fff;padding:4px 12px;border-radius:4px;cursor:pointer;font-weight:bold;">🧠 Vivência OFF</button>
+                <button id="ncl-turbo" style="background:#333;border:none;color:#fff;padding:4px 12px;border-radius:4px;cursor:pointer;font-weight:bold;">🚀 Turbo OFF</button>
+                <button id="ncl-slideshow" style="background:#333;border:none;color:#fff;padding:4px 12px;border-radius:4px;cursor:pointer;font-weight:bold;">📽️ Slideshow OFF</button>
+            </div>
+            <div style="margin-top:8px;display:flex;gap:10px;justify-content:center;align-items:center;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:4px;">
+                    <span style="font-size:12px;color:#aaa;">Zoom</span>
+                    <button id="ncl-zoom-m" style="background:#333;border:none;color:#fff;padding:2px 8px;border-radius:4px;cursor:pointer;">-</button>
+                    <span id="ncl-zoom-val" style="font-size:12px;color:#00E5FF;min-width:30px;">1.1</span>
+                    <button id="ncl-zoom-p" style="background:#333;border:none;color:#fff;padding:2px 8px;border-radius:4px;cursor:pointer;">+</button>
+                </div>
+                <div style="display:flex;align-items:center;gap:4px;">
+                    <span style="font-size:12px;color:#aaa;">Brilho</span>
+                    <button id="ncl-bright-m" style="background:#333;border:none;color:#fff;padding:2px 8px;border-radius:4px;cursor:pointer;">-</button>
+                    <span id="ncl-bright-val" style="font-size:12px;color:#00E5FF;min-width:30px;">1.0</span>
+                    <button id="ncl-bright-p" style="background:#333;border:none;color:#fff;padding:2px 8px;border-radius:4px;cursor:pointer;">+</button>
+                </div>
+            </div>
+            <div style="margin-top:8px;font-size:10px;color:#555;">Arraste arquivos aqui também</div>
+        `;
+
+        document.body.appendChild(panel);
+
+        // Canvas (visível apenas para captura)
+        canvas = document.createElement('canvas');
+        canvas.id = 'ncl-canvas';
+        canvas.width = W;
+        canvas.height = H;
+        canvas.style.display = 'none'; // não precisa ser visível
+        document.body.appendChild(canvas);
+        ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+
+        // Vídeo (para vídeos carregados)
+        video = document.createElement('video');
+        video.id = 'ncl-video';
+        video.muted = true;
+        video.loop = true;
+        video.playsInline = true;
+        video.style.display = 'none';
+        document.body.appendChild(video);
+
+        console.log('[Coringa Pro] UI criada.');
+    }
+
+    // Função para iniciar a captura do canvas e disponibilizar como stream
+    function createStream() {
+        if (streamReady) return stream;
+        if (!canvas) {
+            console.error('[Coringa Pro] Canvas não disponível');
+            return null;
+        }
+        try {
+            stream = canvas.captureStream(FPS);
+            const track = stream.getVideoTracks()[0];
+            if (track) {
+                // Sobrescreve getSettings para parecer uma câmera real
+                const origSettings = track.getSettings.bind(track);
+                track.getSettings = () => Object.assign({}, origSettings(), {
+                    width: W,
+                    height: H,
+                    frameRate: FPS,
+                    facingMode: 'user',
+                });
+                Object.defineProperty(track, 'label', {
+                    get: () => 'Coringa Pro Virtual Camera',
+                    configurable: true,
+                });
+                streamReady = true;
+                console.log('[Coringa Pro] Stream criado e pronto.');
+                return stream;
+            } else {
+                console.error('[Coringa Pro] Falha ao obter track de vídeo.');
+                return null;
+            }
+        } catch (e) {
+            console.error('[Coringa Pro] Erro ao criar stream:', e);
+            return null;
+        }
+    }
+
+    // Hook do getUserMedia
+    function hookGetUserMedia() {
+        // Se já estiver com stream, não precisa mais hook? Mas vamos garantir que toda chamada retorne nosso stream.
+        if (!navigator.mediaDevices) {
+            console.warn('[Coringa Pro] navigator.mediaDevices não existe.');
+            return;
+        }
+        if (navigator.mediaDevices._ncl_hooked) return;
+        navigator.mediaDevices._ncl_hooked = true;
+
+        const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        navigator.mediaDevices.getUserMedia = async function(constraints) {
+            console.log('[Coringa Pro] Interceptando getUserMedia com constraints:', constraints);
+            // Se pedir vídeo, retorna nosso stream (se disponível), senão chama o original
+            if (constraints && constraints.video) {
+                // Se ainda não temos stream, cria
+                if (!streamReady) {
+                    const s = createStream();
+                    if (!s) {
+                        // fallback para original
+                        console.warn('[Coringa Pro] Stream não disponível, usando original.');
+                        return original(constraints);
+                    }
+                }
+                // Se temos stream, retorna ele
+                return stream;
+            }
+            // Se não pediu vídeo, chama original
+            return original(constraints);
+        };
+
+        // Também para o método legacy
+        if (navigator.getUserMedia) {
+            const origLegacy = navigator.getUserMedia.bind(navigator);
+            navigator.getUserMedia = function(constraints, success, error) {
+                if (constraints && constraints.video) {
+                    if (!streamReady) createStream();
+                    if (streamReady) {
+                        try {
+                            success(stream);
+                        } catch (e) {
+                            if (error) error(e);
+                        }
+                        return;
+                    }
+                }
+                return origLegacy(constraints, success, error);
+            };
+        }
+        console.log('[Coringa Pro] Hook aplicado.');
+    }
+
+    // Função para forçar a ativação da câmera virtual (cria stream e hook)
+    function activateCamera() {
+        if (!streamReady) {
+            createStream();
+        }
+        if (streamReady) {
+            // Aplica o hook novamente (caso já tenha sido chamado antes)
+            hookGetUserMedia();
+            // Também tenta substituir qualquer stream existente em elementos de vídeo? (opcional)
+            document.querySelectorAll('video').forEach(v => {
+                if (v.srcObject && v.srcObject.getVideoTracks().length > 0) {
+                    // Se o vídeo já tem uma stream, podemos tentar substituir, mas cuidado para não quebrar
+                    // Melhor não substituir automaticamente para não causar loops.
+                }
+            });
+            updateStatus('✅ Câmera virtual ativada!', '#0c5');
+        } else {
+            updateStatus('❌ Falha ao ativar câmera virtual', '#f00');
+        }
+    }
+
+    // Funções para gerenciar mídia carregada (imagens/vídeos)
+    function loadMedia(index) {
+        if (!mediaList.length) return;
+        const item = mediaList[index % mediaList.length];
+        if (!item) return;
+        currentMediaElement = item.element;
+        currentIsVideo = item.isVideo;
+        if (item.isVideo) {
+            video.src = item.src;
+            video.load();
+            video.play().catch(() => {});
+        } else {
+            video.src = '';
+        }
+        const name = item.src.split('/').pop() || 'arquivo';
+        updateStatus(`📺 Exibindo: ${name}`, '#0c5');
+    }
+
+    function nextMedia() {
+        if (mediaList.length === 0) return;
+        currentIndex = (currentIndex + 1) % mediaList.length;
+        loadMedia(currentIndex);
+    }
+
+    function startSlideshow() {
+        if (slideshowTimer) clearInterval(slideshowTimer);
+        if (mediaList.length < 2) {
+            updateStatus('⚠️ Precisa de pelo menos 2 arquivos', '#ff0');
+            return;
+        }
+        slideshowMode = true;
+        slideshowTimer = setInterval(() => {
+            if (!slideshowMode) return;
+            nextMedia();
+        }, SLIDESHOW_INTERVAL);
+        document.getElementById('ncl-slideshow').textContent = '📽️ Slideshow ON';
+        document.getElementById('ncl-slideshow').style.background = '#3498db';
+        document.getElementById('ncl-slideshow').style.color = '#fff';
+        updateStatus('▶️ Slideshow ativo', '#3498db');
+    }
+
+    function stopSlideshow() {
+        if (slideshowTimer) {
+            clearInterval(slideshowTimer);
+            slideshowTimer = null;
+        }
+        slideshowMode = false;
+        const btn = document.getElementById('ncl-slideshow');
+        if (btn) {
+            btn.textContent = '📽️ Slideshow OFF';
+            btn.style.background = '#333';
+            btn.style.color = '#fff';
+        }
+    }
+
+    // Piscadas (para modo vivência)
+    function startBlinking() {
+        if (blinkTimer) clearInterval(blinkTimer);
+        blinkTimer = setInterval(() => {
+            if (!vivenciaMode) return;
+            if (!isBlinking) {
+                isBlinking = true;
+                blinkAlpha = 0;
+                let step = 0;
+                const fadeIn = setInterval(() => {
+                    step += 0.1;
+                    blinkAlpha = Math.min(step, 1);
+                    if (step >= 1) {
+                        clearInterval(fadeIn);
+                        setTimeout(() => {
+                            let outStep = 1;
+                            const fadeOut = setInterval(() => {
+                                outStep -= 0.1;
+                                blinkAlpha = Math.max(outStep, 0);
+                                if (outStep <= 0) {
+                                    clearInterval(fadeOut);
+                                    isBlinking = false;
+                                    blinkAlpha = 0;
+                                }
+                            }, 16);
+                        }, 150);
+                    }
+                }, 16);
+            }
+        }, 3000 + Math.random() * 5000);
+    }
+
+    function stopBlinking() {
+        if (blinkTimer) {
+            clearInterval(blinkTimer);
+            blinkTimer = null;
+        }
+        isBlinking = false;
+        blinkAlpha = 0;
+    }
+
+    // Atualizar status
+    function updateStatus(msg, color = '#aaa') {
+        const el = document.getElementById('ncl-status');
+        if (el) {
+            el.textContent = msg;
+            el.style.color = color;
+        }
+    }
+
+    // Loop de renderização do canvas
+    function renderLoop() {
+        if (!ctx) return;
+
+        ctx.fillStyle = '#0c0a0f';
+        ctx.fillRect(0, 0, W, H);
+
+        if (mediaLoaded && currentMediaElement) {
+            if (live) time += 0.02;
+
+            let media = currentMediaElement;
+            let isVideo = currentIsVideo;
+
+            let mw, mh;
+            if (isVideo) {
+                mw = media.videoWidth;
+                mh = media.videoHeight;
+            } else {
+                mw = media.naturalWidth;
+                mh = media.naturalHeight;
+            }
+
+            if (mw > 0 && mh > 0) {
+                const t = time;
+                let amp = movementMultiplier;
+                let rawX, rawY;
+
+                if (vivenciaMode) {
+                    const headX = Math.sin(t * 0.3) * 2.0 + Math.sin(t * 0.7 + 1.2) * 1.2;
+                    const headY = Math.cos(t * 0.4) * 1.5 + Math.sin(t * 0.9 + 0.8) * 0.8;
+                    rawX = headX * 0.8 + (Math.random() - 0.5) * 0.2;
+                    rawY = headY * 0.8 + (Math.random() - 0.5) * 0.2;
+                    const breatheZoom = 1 + Math.sin(t * 0.5) * 0.02;
+                    var finalZoom = zoom * breatheZoom;
+                } else {
+                    rawX = (Math.sin(t * 1.7) * 2.5 * amp) + (Math.cos(t * 3.1) * 1.2 * amp) + (Math.sin(t * 5.3) * 0.6 * amp);
+                    rawY = (Math.cos(t * 1.2) * 3.0 * amp) + (Math.sin(t * 2.5) * 1.5 * amp) + (Math.cos(t * 4.7) * 0.8 * amp);
+                    finalZoom = zoom;
+                }
+
+                const stab = 0.3;
+                smoothX += (rawX - smoothX) * (1 - stab);
+                smoothY += (rawY - smoothY) * (1 - stab);
+                const tremorX = live ? smoothX : 0;
+                const tremorY = live ? smoothY : 0;
+
+                const scale = Math.max(W / mw, H / mh) * finalZoom;
+
+                ctx.save();
+                ctx.translate(W, 0);
+                ctx.scale(-1, 1);
+                ctx.filter = `contrast(1.08) saturate(1.04) brightness(${brightness})`;
+                const dx = (W - mw * scale) / 2 + offsetX + tremorX;
+                const dy = (H - mh * scale) / 2 + offsetY + tremorY;
+                ctx.drawImage(media, dx, dy, mw * scale, mh * scale);
+                ctx.restore();
+
+                // Piscada
+                if (isBlinking && blinkAlpha > 0) {
+                    ctx.fillStyle = `rgba(0,0,0,${blinkAlpha * 0.8})`;
+                    ctx.fillRect(0, 0, W, H);
+                }
+
+                // Granulação
+                if (live) {
+                    const alpha = 0.015 * (0.8 + 0.4 * Math.sin(t * 0.5));
+                    ctx.fillStyle = `rgba(255,255,255,${alpha * (0.5 + Math.random() * 0.5)})`;
+                    ctx.fillRect(0, 0, W, H);
+                }
+            }
+        } else {
+            // Se não há mídia carregada, mostra um placeholder
+            ctx.fillStyle = '#1a1a2e';
+            ctx.fillRect(0, 0, W, H);
+            ctx.fillStyle = '#fff';
+            ctx.font = '30px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('📂 Carregue um arquivo', W/2, H/2);
+        }
+
+        requestAnimationFrame(renderLoop);
+    }
+
+    // Inicialização
+    function init() {
+        createUI();
+
+        // Hook imediato (mesmo sem stream ainda)
+        hookGetUserMedia();
+
+        // Botão ativar câmera
+        document.getElementById('ncl-activate').addEventListener('click', activateCamera);
+
+        // Outros eventos
+        document.getElementById('ncl-up').addEventListener('click', () => { offsetY -= 20; });
+        document.getElementById('ncl-down').addEventListener('click', () => { offsetY += 20; });
+        document.getElementById('ncl-left').addEventListener('click', () => { offsetX += 20; });
+        document.getElementById('ncl-right').addEventListener('click', () => { offsetX -= 20; });
+
+        document.getElementById('ncl-turbo').addEventListener('click', function() {
+            if (vivenciaMode) {
+                vivenciaMode = false;
+                document.getElementById('ncl-vivencia').textContent = '🧠 Vivência OFF';
+                document.getElementById('ncl-vivencia').style.background = '#333';
+                document.getElementById('ncl-vivencia').style.color = '#fff';
+                stopBlinking();
+            }
+            if (movementMultiplier === 1) {
+                movementMultiplier = 2.5;
+                this.textContent = '🚀 Turbo ON';
+                this.style.background = '#e67e22';
+                this.style.color = '#fff';
+            } else {
+                movementMultiplier = 1;
+                this.textContent = '🚀 Turbo OFF';
+                this.style.background = '#333';
+                this.style.color = '#fff';
+            }
+        });
+
+        document.getElementById('ncl-vivencia').addEventListener('click', function() {
+            vivenciaMode = !vivenciaMode;
+            if (vivenciaMode) {
+                movementMultiplier = 1;
+                document.getElementById('ncl-turbo').textContent = '🚀 Turbo OFF';
+                document.getElementById('ncl-turbo').style.background = '#333';
+                document.getElementById('ncl-turbo').style.color = '#fff';
+                this.textContent = '🧠 Vivência ON';
+                this.style.background = '#9b59b6';
+                this.style.color = '#fff';
+                startBlinking();
+            } else {
+                this.textContent = '🧠 Vivência OFF';
+                this.style.background = '#333';
+                this.style.color = '#fff';
+                stopBlinking();
+            }
+        });
+
+        document.getElementById('ncl-slideshow').addEventListener('click', function() {
+            if (slideshowMode) {
+                stopSlideshow();
+            } else {
+                startSlideshow();
+            }
+        });
+
+        document.getElementById('ncl-zoom-p').addEventListener('click', () => {
+            zoom = Math.min(zoom + 0.1, 3.0);
+            document.getElementById('ncl-zoom-val').textContent = zoom.toFixed(1);
+        });
+        document.getElementById('ncl-zoom-m').addEventListener('click', () => {
+            zoom = Math.max(zoom - 0.1, 0.5);
+            document.getElementById('ncl-zoom-val').textContent = zoom.toFixed(1);
+        });
+
+        document.getElementById('ncl-bright-p').addEventListener('click', () => {
+            brightness = Math.min(brightness + 0.1, 2.0);
+            document.getElementById('ncl-bright-val').textContent = brightness.toFixed(1);
+        });
+        document.getElementById('ncl-bright-m').addEventListener('click', () => {
+            brightness = Math.max(brightness - 0.1, 0.0);
+            document.getElementById('ncl-bright-val').textContent = brightness.toFixed(1);
+        });
+
+        document.getElementById('ncl-reset').addEventListener('click', () => {
+            offsetX = 0; offsetY = 0;
+            zoom = 1.1;
+            brightness = 1.0;
+            movementMultiplier = 1;
+            vivenciaMode = false;
+            if (slideshowMode) stopSlideshow();
+            document.getElementById('ncl-zoom-val').textContent = '1.1';
+            document.getElementById('ncl-bright-val').textContent = '1.0';
+            document.getElementById('ncl-turbo').textContent = '🚀 Turbo OFF';
+            document.getElementById('ncl-turbo').style.background = '#333';
+            document.getElementById('ncl-turbo').style.color = '#fff';
+            document.getElementById('ncl-vivencia').textContent = '🧠 Vivência OFF';
+            document.getElementById('ncl-vivencia').style.background = '#333';
+            document.getElementById('ncl-vivencia').style.color = '#fff';
+            stopBlinking();
+            if (mediaList.length > 0) loadMedia(currentIndex);
+            updateStatus('↺ Resetado', '#aaa');
+        });
+
+        document.getElementById('ncl-live').addEventListener('click', function() {
+            live = !live;
+            this.textContent = live ? '● LIVE' : '⏸ PAUSED';
+            this.style.background = live ? '#0c5' : '#d22';
+            this.style.color = live ? '#000' : '#fff';
+        });
+
+        // Upload de arquivos
+        const fileInput = document.getElementById('ncl-file');
+        fileInput.addEventListener('change', async (e) => {
+            const files = e.target.files;
+            if (!files || files.length === 0) return;
+
+            // Limpa lista anterior
+            mediaList = [];
+            for (const file of files) {
+                const url = URL.createObjectURL(file);
+                let isVideo = file.type.startsWith('video/');
+                let element = null;
+                let loaded = false;
+
+                if (isVideo) {
+                    const vid = document.createElement('video');
+                    vid.muted = true;
+                    vid.loop = false;
+                    vid.playsInline = true;
+                    vid.src = url;
+                    vid.style.display = 'none';
+                    document.body.appendChild(vid);
+                    try {
+                        await vid.play();
+                        loaded = true;
+                    } catch (e) {
+                        await new Promise((resolve) => {
+                            const handler = () => {
+                                vid.play().then(() => { loaded = true; resolve(); }).catch(() => resolve());
+                                document.removeEventListener('click', handler);
+                                document.removeEventListener('touchstart', handler);
+                            };
+                            document.addEventListener('click', handler);
+                            document.addEventListener('touchstart', handler);
+                        });
+                    }
+                    element = vid;
+                } else {
+                    const img = new Image();
+                    img.src = url;
+                    await new Promise((resolve) => {
+                        img.onload = () => { loaded = true; resolve(); };
+                        img.onerror = () => { loaded = false; resolve(); };
+                    });
+                    element = img;
+                }
+                mediaList.push({ type: isVideo ? 'video' : 'image', src: url, element, isVideo, loaded });
+            }
+
+            if (mediaList.length > 0) {
+                currentIndex = 0;
+                mediaLoaded = true;
+                updateStatus(`✅ ${mediaList.length} arquivo(s) carregado(s)`, '#0c5');
+                loadMedia(0);
+                if (mediaList.length >= 2) {
+                    document.getElementById('ncl-slideshow').style.display = 'inline-block';
+                }
+                if (slideshowMode) {
+                    stopSlideshow();
+                    startSlideshow();
+                }
+            } else {
+                updateStatus('❌ Nenhum arquivo válido', '#f00');
+            }
+            fileInput.value = '';
+        });
+
+        // Drag and drop
+        document.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+        });
+        document.addEventListener('drop', (e) => {
+            e.preventDefault();
+            const files = e.dataTransfer.files;
+            if (files && files.length > 0) {
+                // Simula evento de change no fileInput
+                const evt = new Event('change', { bubbles: true });
+                fileInput.files = files;
+                fileInput.dispatchEvent(evt);
+            }
+        });
+
+        // Inicia o loop de renderização
+        renderLoop();
+
+        // Ativa a câmera automaticamente ao carregar (opcional)
+        // activateCamera();
+
+        updateStatus('✅ Pronto! Carregue arquivos e clique em "Ativar Câmera Virtual"', '#0c5');
+        console.log('[Coringa Pro] Inicialização completa.');
+    }
+
+    // Aguarda DOM estar pronto
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+
+})();
